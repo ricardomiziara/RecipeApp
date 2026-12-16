@@ -1338,7 +1338,29 @@
       }
     }
   </style>
-</head>
+<style>
+#batchBar {margin-bottom:22px;padding-bottom:16px;border-bottom:1px solid #ddd}
+#batchBar div,#bundle header,#bundle footer {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#batchBar strong {display:block;margin-bottom:9px;font-size:14px}
+#batchBar button,#multiPDF,#bundle button {background:white;border:1px solid #ccc;border-radius:9px;min-height:40px;padding:0 12px;font-size:14px;font-weight:600;color:#222;cursor:pointer}
+#batchBar button[aria-pressed=true],#batchBar #applyFactor,#bundle #downloadSet {background:#191919;color:white;border-color:#191919}
+#multiPDF {width:100%;margin-top:10px;font-weight:600}
+#batchBar small {display:block;margin-top:8px;color:#555}
+#scaleForm {margin-top:8px}
+#customFactor,#findPDF {font-size:16px;border:1px solid #ccc;padding:9px;border-radius:9px;width:105px}
+#bundle {margin:auto;border:0;border-radius:16px;padding:20px;width:min(94vw,510px);color:#191919}
+#bundle[open]{display:flex;flex-direction:column;max-height:88dvh;gap:12px}
+#bundle::backdrop {background:#10101077}
+#findPDF {width:100%}
+#bundle h2 {font-size:19px;margin-right:auto}
+#choices {overflow:auto;min-height:50px;overscroll-behavior:contain}
+#choices label {display:flex;align-items:center;padding:12px 0;gap:12px;border-bottom:1px solid #eee;cursor:pointer}
+#choices input {width:20px;height:20px;accent-color:#222;flex-shrink:0}
+#choices strong,#downloadSet {margin-left:auto}
+#downloadSet:disabled {opacity:.45}
+@media(max-width:1050px){.content-top{flex-wrap:wrap}.title-section{min-width:0;overflow-wrap:anywhere}}
+@media print {#batchBar{display:none}}
+</style></head>
 <body>
   <div class="app">
     <!-- SIDEBAR -->
@@ -1364,8 +1386,9 @@
         </div>
         <div class="search-box">
           <i class="fas fa-search"></i>
-          <input id="search" type="text" placeholder="Search recipes..." />
+          <input id="search" type="text" placeholder="Recipes, ingredients or method" />
         </div>
+        <button type="button" id="multiPDF">Export multiple recipes</button>
         <button id="newBtnSidebar" class="btn-sidebar-new">
           <i class="fas fa-plus"></i>
           New Recipe
@@ -1411,6 +1434,16 @@
 
       <!-- Recipe View -->
       <div id="recipeView" class="recipe-view">
+        <section id="batchBar">
+          <strong id="scaleTitle" aria-live="polite"></strong>
+          <div><button data-factor="0.5">½×</button><button data-factor="1">1×</button><button data-factor="2">2×</button><button data-factor="3">3×</button><button data-factor="5">5×</button><button id="customBtn">Custom</button></div>
+          <form id="scaleForm" hidden>
+            <input id="customFactor" aria-label="Batch multiplier" inputmode="decimal"> ×
+            <button id="applyFactor">Apply</button>
+            <small role="alert" id="scaleError"></small>
+          </form>
+          <small id="scaleNote"></small>
+        </section>
         <div class="recipe-view-header">
           <h1 id="printName">Recipe Name</h1>
         </div>
@@ -1506,6 +1539,13 @@
     </div>
   </div>
 
+  <dialog id="bundle" aria-labelledby="bundleTitle">
+    <header><h2 id="bundleTitle">Export recipes</h2><button id="closeSet">Close</button></header>
+    <input type="search" id="findPDF" placeholder="Recipes, ingredients or method" aria-label="Find recipes for PDF">
+    <header><button id="allSet">Select results</button><button id="clearSet">Clear all</button></header>
+    <div id="choices"></div>
+    <footer><small>One PDF · A–Z</small><button id="downloadSet">Download PDF</button></footer>
+  </dialog>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js"></script>
   <script>
@@ -1719,6 +1759,7 @@
         const { data, error } = await db
           .from("recipes")
           .select("id, name, ingredients, method, created_at, updated_at")
+          .is("archived_at", null)
           .order("name", { ascending: true });
 
         if (error) {
@@ -1731,12 +1772,116 @@
         return true;
       }
 
+      const byId = id => document.getElementById(id);
+      const factors = new Map();
+      const factor = r => factors.get(r.id) || 1;
+      const normalized = s => String(s ?? '').normalize('NFD').replace(/\p{M}/gu,'')
+        .toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+      const terms = s => normalized(s).split(' ').map(w=>w.length>3 && !w.endsWith('ss') ? w.replace(/s$/,'') : w);
+      function matches(query) {
+        const keys = terms(query);
+        const score = r => {
+          const title = normalized(r.name);
+          const ingredients = normalized((r.ingredients || []).map(i=>i.name).join(' '));
+          const body = title+' '+ingredients+' '+normalized(r.method);
+          if (!keys.every(k=>body.includes(k))) return 0;
+          if (title===normalized(query)) return 5;
+          if (title.startsWith(normalized(query))) return 4;
+          if (keys.every(k=>title.includes(k))) return 3;
+          return keys.every(k=>(title+' '+ingredients).includes(k)) ? 2 : 1;
+        };
+        return recipes.map(r=>[r,score(r)]).filter(x=>x[1]).sort((a,b)=>b[1]-a[1]).map(x=>x[0]);
+      }
+      function scaled(r) {
+        const f = factor(r);
+        const fmt = n => String(Number(n.toPrecision(10)));
+        const amount = raw => {
+          const s = raw.trim().replace(',','.');
+          if (f===1) return raw;
+          const fraction = s.match(/^(\d+)\/(\d+)$/);
+          if (fraction && +fraction[2]) {
+            const a = +fraction[1]*f, b = +fraction[2];
+            if (Number.isInteger(a/b)) return String(a/b);
+            const gcd = (x,y)=>y ? gcd(y,x%y) : x;
+            const d = gcd(Math.round(a*1e6),b*1e6);
+            return Math.round(a*1e6)/d+'/'+(b*1e6/d);
+          }
+          if (/^\d*\.?\d+([–-]\d*\.?\d+)?$/.test(s))
+            return s.split(/[–-]/).map(n=>fmt(Number(n)*f)).join('–');
+          return raw;
+        };
+        return {...r,ingredients:(r.ingredients||[]).map(i=>{
+          let raw = String(i.amount??'').trim();
+          if (i.unit && raw.toLowerCase().endsWith(i.unit.toLowerCase()) && /^\d/.test(raw))
+            raw=raw.slice(0,-i.unit.length).trim();
+          return {...i,amount:amount(raw)};
+        })};
+      }
+      const bar=byId('batchBar'), custom=byId('customFactor');
+      function setScale(n) {
+        const r=recipes.find(r=>r.id===currentRecipeId);
+        if (!r) return;
+        factors.set(r.id,n);
+        displayRecipe(r);
+      }
+      bar.querySelectorAll('[data-factor]').forEach(btn=>btn.onclick=()=>setScale(+btn.dataset.factor));
+      byId('customBtn').onclick=()=>{
+        byId('scaleForm').hidden=false;
+        custom.focus();
+        custom.select();
+      };
+      byId('scaleForm').onsubmit=e=>{
+        e.preventDefault();
+        const value=custom.value.trim().replace(',','.');
+        if(!/^\d*\.?\d{1,6}$/.test(value) && !/^\d+$/.test(value) || !(+value>0 && +value<=10000)){
+          byId('scaleError').textContent='Use a positive number up to 10,000 (max 6 decimals).';
+          return;
+        }
+        setScale(+value);
+      };
+      const dialog=byId('bundle'), selected=new Set();
+      function updateCount(){
+        byId('downloadSet').disabled=!selected.size;
+        byId('downloadSet').textContent='Download PDF ('+selected.size+')';
+      }
+      function showChoices(){
+        const list=byId('choices');
+        list.replaceChildren();
+        const found=matches(byId('findPDF').value);
+        if(!found.length) list.textContent='No matching recipes';
+        for(const r of found){
+          const label=document.createElement('label'), box=document.createElement('input');
+          box.type='checkbox';
+          box.checked=selected.has(r.id);
+          box.onchange=()=>{if(box.checked) selected.add(r.id);else selected.delete(r.id);updateCount()};
+          const badge=document.createElement('strong');
+          badge.textContent=factor(r)+'×';
+          label.append(box,r.name,badge);
+          list.append(label);
+        }
+        updateCount();
+      }
+      byId('multiPDF').onclick=()=>{
+        byId('findPDF').value='';
+        selected.clear();
+        showChoices();
+        dialog.showModal();
+      };
+      byId('closeSet').onclick=()=>dialog.close();
+      byId('findPDF').oninput=showChoices;
+      byId('allSet').onclick=()=>{matches(byId('findPDF').value).forEach(r=>selected.add(r.id));showChoices()};
+      byId('clearSet').onclick=()=>{selected.clear();showChoices()};
+      byId('downloadSet').onclick=async()=>{
+        const batch=recipes.filter(r=>selected.has(r.id));
+        if(batch.length!==selected.size){selected.clear();showChoices();return}
+        if(await generatePDF(batch)) dialog.close();
+        else alert('Unable to generate PDF. Check your connection and try again.');
+      };
+
       function renderList(filter = "") {
         listEl.replaceChildren();
 
-        const filtered = recipes.filter((recipe) =>
-          recipe.name.toLowerCase().includes(filter.toLowerCase())
-        );
+        const filtered = matches(filter);
 
         if (filtered.length === 0) {
           const empty = document.createElement("div");
@@ -1890,7 +2035,20 @@
         formTitle.textContent = currentRecipeId ? 'Editing Recipe' : 'New Recipe';
       }
 
-      function displayRecipe(recipe) {
+      function displayRecipe(original) {
+        const recipe=scaled(original), f=factor(original);
+        byId('scaleTitle').textContent='Batch size · '+f+'×';
+        byId('scaleNote').textContent=f===1 ? '' : 'Ingredients adjusted for this session. Method stays at 1×.';
+        byId('scaleForm').hidden=true;
+        byId('scaleError').textContent='';
+        custom.value=f;
+        let preset=false;
+        bar.querySelectorAll('[data-factor]').forEach(btn=>{
+          const active=+btn.dataset.factor===f;
+          btn.setAttribute('aria-pressed',active);
+          preset ||= active;
+        });
+        byId('customBtn').setAttribute('aria-pressed',!preset);
         viewIngredients.replaceChildren();
 
         if (Array.isArray(recipe.ingredients) && recipe.ingredients.length > 0) {
@@ -2032,10 +2190,8 @@
         return element;
       }
 
-      async function generatePDF() {
-        const recipe = recipes.find(item => item.id === currentRecipeId);
-
-        if (!recipe) {
+      async function generatePDF(batch=recipes.filter(item=>item.id===currentRecipeId)) {
+        if (!batch.length) {
           showToast("Select a recipe before generating the PDF.", "error");
           return;
         }
@@ -2068,6 +2224,9 @@
           const usableBottom = footerLineY - 5;
           const contentWidth = pageWidth - marginLeft - marginRight;
           const bodyLineHeight = 5.4;
+          for (const [index,original] of batch.entries()) {
+          if(index) pdf.addPage();
+          const recipe=scaled(original);
           let y = topMargin;
 
           const drawFooter = () => {
@@ -2134,7 +2293,7 @@
           pdf.line(marginLeft, y, pageWidth - marginRight, y);
           y += 9;
 
-          drawSectionHeading("Ingredients");
+          drawSectionHeading("Ingredients · "+factor(recipe)+"×");
 
           pdf.setFont("helvetica", "normal");
           pdf.setFontSize(10.5);
@@ -2232,7 +2391,7 @@
           }
 
           y += 3;
-          drawSectionHeading("Method");
+          drawSectionHeading(factor(recipe)===1 ? "Method" : "Method (original 1× quantities)");
 
           pdf.setFont("helvetica", "normal");
           pdf.setFontSize(10.5);
@@ -2259,8 +2418,10 @@
 
           drawFooter();
 
-          const filename = `${sanitizePdfFilename(recipe.name)}.pdf`;
+          }
+          const filename=batch.length===1 ? sanitizePdfFilename(batch[0].name)+'.pdf' : 'Mimis-Recipes.pdf';
           pdf.save(filename);
+          return true;
         } catch (error) {
           console.error(error);
           showToast("The PDF could not be generated. Please try again.", "error");
@@ -2311,6 +2472,10 @@
           return;
         }
 
+        if(recipes.some(r=>r.id!==idInput.value && normalized(r.name)===normalized(name))){
+          showToast("Recipe name already in use. Add a variant or edit the existing recipe.", "error");
+          return;
+        }
         saveBtn.disabled = true;
 
         try {
