@@ -1615,6 +1615,9 @@
       let isEditing = false;
       let ingredients = [];
       let currentUser = null;
+      let epoch=0;
+      const isAdmin=()=>currentUser?.app_metadata?.role==='admin';
+      const labelFor=r=>r.private_owner?'🔒 '+r.name:r.name;
 
       const mobileMediaQuery = window.matchMedia("(max-width: 768px)");
 
@@ -1731,7 +1734,7 @@
         const loggedIn = isAuthenticated();
 
         authStatus.textContent = loggedIn
-          ? currentUser.email
+          ? currentUser.email + (isAdmin()?' · Admin':'')
           : "View-only access";
 
         loginBtn.style.display = loggedIn ? "none" : "inline-block";
@@ -1756,12 +1759,14 @@
       }
 
       async function fetchRecipes() {
+        const version=epoch;
         const { data, error } = await db
           .from("recipes")
-          .select("id, name, ingredients, method, created_at, updated_at")
+          .select("id, name, ingredients, method, created_at, updated_at, private_owner")
           .is("archived_at", null)
           .order("name", { ascending: true });
 
+        if(version!==epoch) return false;
         if (error) {
           console.error(error);
           showToast(`Could not load recipes: ${error.message}`, "error");
@@ -1856,7 +1861,7 @@
           box.onchange=()=>{if(box.checked) selected.add(r.id);else selected.delete(r.id);updateCount()};
           const badge=document.createElement('strong');
           badge.textContent=factor(r)+'×';
-          label.append(box,r.name,badge);
+          label.append(box,labelFor(r),badge);
           list.append(label);
         }
         updateCount();
@@ -1906,7 +1911,7 @@
 
           const name = document.createElement("div");
           name.className = "item-name";
-          name.textContent = recipe.name;
+          name.textContent = labelFor(recipe);
 
           div.appendChild(name);
           listEl.appendChild(div);
@@ -2033,6 +2038,8 @@
         pdfBtn.style.display = 'none';
         deleteBtn.style.display = currentRecipeId ? 'inline-flex' : 'none';
         formTitle.textContent = currentRecipeId ? 'Editing Recipe' : 'New Recipe';
+        const limited=currentRecipeId?recipes.find(r=>r.id===currentRecipeId)?.private_owner:isAdmin();
+        formTitle.textContent+=limited?' · 🔒 Only me':' · Shared';
       }
 
       function displayRecipe(original) {
@@ -2117,7 +2124,7 @@
         currentRecipeId = id;
         isEditing = false;
         displayRecipe(recipe);
-        showViewMode(recipe.name);
+        showViewMode(labelFor(recipe));
 
         nameInput.value = recipe.name;
         methodInput.value = recipe.method;
@@ -2476,6 +2483,7 @@
           showToast("Recipe name already in use. Add a variant or edit the existing recipe.", "error");
           return;
         }
+        const savingEpoch=epoch;
         saveBtn.disabled = true;
 
         try {
@@ -2490,13 +2498,14 @@
           if (!idInput.value) {
             const { data, error } = await db
               .from("recipes")
-              .insert(recipeData)
+              .insert(isAdmin()?{...recipeData,private_owner:currentUser.id}:recipeData)
               .select("id, name, ingredients, method, created_at, updated_at")
               .single();
 
             if (error) throw error;
+            if(epoch!==savingEpoch) return;
             savedRecipe = data;
-            showToast(`"${name}" created successfully!`, "success");
+            showToast("Recipe saved.", "success");
           } else {
             const { data, error } = await db
               .from("recipes")
@@ -2506,8 +2515,9 @@
               .single();
 
             if (error) throw error;
+            if(epoch!==savingEpoch) return;
             savedRecipe = data;
-            showToast(`"${name}" updated!`, "success");
+            showToast("Recipe updated.", "success");
           }
 
           currentRecipeId = savedRecipe.id;
@@ -2627,10 +2637,26 @@
       } = await db.auth.getSession();
 
       currentUser = session?.user || null;
+      if(currentUser) currentUser=(await db.auth.getUser()).data.user||null;
+      window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
       updateAuthUI();
 
       db.auth.onAuthStateChange((event, session) => {
-        currentUser = session?.user || null;
+        const next=session?.user||null;
+        if(next?.id!==currentUser?.id){
+          epoch++;
+          currentUser=next;
+          recipes=[]; ingredients=[];
+          factors.clear(); selected.clear(); dialog.close();
+          byId('choices').replaceChildren();
+          byId('findPDF').value=searchInput.value='';
+          document.querySelector('.toast')?.remove();
+          form.reset();
+          nameInput.value=methodInput.value=printName.textContent='';
+          for(const el of [viewIngredients,viewMethod,ingredientsList]) el.replaceChildren();
+          resetToEmpty();
+          setTimeout(()=>refreshFromDatabase({preserveView:false}),0);
+        }else if(event==='TOKEN_REFRESHED'||event==='USER_UPDATED') currentUser=next;
         updateAuthUI();
 
         if (event === "SIGNED_IN") {
