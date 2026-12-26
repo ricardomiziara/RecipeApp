@@ -1360,8 +1360,31 @@
 #downloadSet:disabled {opacity:.45}
 @media(max-width:1050px){.content-top{flex-wrap:wrap}.title-section{min-width:0;overflow-wrap:anywhere}}
 @media print {#batchBar{display:none}}
-</style></head>
+</style><style>#origins[hidden],body.atHome .app,#backOrigins[hidden],#originGroup[hidden]{display:none!important}
+#origins{background:white;width:min(100%,1100px);max-height:94dvh;overflow:auto;border-radius:16px;box-shadow:0 8px 30px #0001;padding:clamp(18px,3vw,38px);color:#191919}
+#origins header,#columnTitles,.originRow{display:flex;align-items:center;gap:12px}
+#origins header{margin-bottom:22px}
+#origins h1{font-size:clamp(20px,3vw,32px);letter-spacing:-.04em;margin-right:auto}
+#origins header span,#columnTitles,.originRow small{color:#666;font-weight:500;font-size:14px}
+#homeLogout,#backOrigins{font:inherit;font-weight:600;font-size:14px;background:transparent;color:#222;border:0;cursor:pointer;padding:10px 0}
+#backOrigins{display:block;width:100%;text-align:left;margin-bottom:6px}
+#globalSearch{font-size:16px;padding-block:14px}
+#columnTitles{justify-content:space-between;padding:12px 26px 12px 0}
+.originRow{width:100%;background:white;color:inherit;cursor:pointer;border:0;border-top:1px solid #ddd;padding:clamp(14px,2.1vh,23px) 2px;font:inherit;font-size:clamp(16px,1.6vw,20px);font-weight:600;text-align:left}
+.originRow:hover,#homeLogout:hover,#backOrigins:hover{background:#f7f7f7}
+.originRow span{margin-left:auto;font-weight:400;text-align:right;font-variant-numeric:tabular-nums}
+.originRow:after{content:'›';color:#888;font-size:23px;line-height:1}
+#originSelect{width:100%;font:inherit;padding:10px;background:white;border:1px solid #ccc;border-radius:8px}
+@media(max-width:768px){#origins{height:100dvh;max-height:100dvh;border-radius:0}#origins header{gap:8px}.originRow small{font-size:12px}}
+</style>
+</head>
 <body>
+<section id="origins" hidden aria-label="Recipe origins">
+  <header><h1>Mimi’s Recipes</h1><span>Admin</span><button id="homeLogout" type="button">Log out</button></header>
+  <div class="search-box"><i class="fas fa-search"></i><input type="search" id="globalSearch" placeholder="Search all recipes..." aria-label="Search all recipes"></div>
+  <div id="columnTitles"><span>Origin</span><span>Recipes</span></div>
+  <div id="originRows"></div>
+</section>
   <div class="app">
     <!-- SIDEBAR -->
     <aside class="sidebar">
@@ -1384,6 +1407,7 @@
             </button>
           </div>
         </div>
+        <button type="button" id="backOrigins" hidden></button>
         <div class="search-box">
           <i class="fas fa-search"></i>
           <input id="search" type="text" placeholder="Recipes, ingredients or method" />
@@ -1471,6 +1495,7 @@
       <!-- Form (Edit Mode) -->
       <form id="recipeForm" class="recipe-form">
         <input type="hidden" id="recipeIndex" />
+        <div id="originGroup" class="form-group" hidden><label for="originSelect">Origin · Private</label><select id="originSelect"></select></div>
 
         <div class="form-group">
           <label for="name">Recipe name</label>
@@ -1762,7 +1787,7 @@
         const version=epoch;
         const { data, error } = await db
           .from("recipes")
-          .select("id, name, ingredients, method, created_at, updated_at, private_owner")
+          .select("id, name, ingredients, method, created_at, updated_at, private_owner, origin")
           .is("archived_at", null)
           .order("name", { ascending: true });
 
@@ -1773,7 +1798,9 @@
           return false;
         }
 
-        recipes = data || [];
+        library = data || [];
+        scopeRecipes();
+        renderHome();
         return true;
       }
 
@@ -1783,7 +1810,62 @@
       const normalized = s => String(s ?? '').normalize('NFD').replace(/\p{M}/gu,'')
         .toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
       const terms = s => normalized(s).split(' ').map(w=>w.length>3 && !w.endsWith('ss') ? w.replace(/s$/,'') : w);
-      function matches(query) {
+      const origins=['Una Mas','Mimi’s','Nomad','Divine','Woodcut','Kiln','Estate','Others'];
+      const groupOf=r=>r.private_owner ? (r.origin||'Others') : 'Mimi’s';
+      const home=byId('origins'), rows=byId('originRows'), globalSearch=byId('globalSearch');
+      const backOrigins=byId('backOrigins'), picker=byId('originSelect');
+      let library=[], activeOrigin=null;
+      function scopeRecipes(){
+        recipes=isAdmin() ? library.filter(r=>groupOf(r)===activeOrigin) : library.filter(r=>!r.private_owner);
+      }
+      function renderHome(){
+        const visible=isAdmin()&&!activeOrigin;
+        document.body.classList.toggle('atHome',visible);
+        home.hidden=!visible;
+        backOrigins.hidden=!isAdmin()||visible;
+        backOrigins.textContent=activeOrigin?'‹ Origins   /   '+activeOrigin:'';
+        rows.replaceChildren();
+        if(!visible)return;
+        const query=globalSearch.value.trim();
+        byId('columnTitles').firstElementChild.textContent=query?'Recipe':'Origin';
+        byId('columnTitles').lastElementChild.textContent=query?'Origin':'Recipes';
+        function row(title,value,origin,id,shared){
+          const btn=document.createElement('button');
+          btn.type='button';btn.className='originRow';btn.textContent=title;
+          if(shared){
+            const note=document.createElement('small');note.textContent='Shared';btn.appendChild(note);
+          }
+          const count=document.createElement('span');count.textContent=value;btn.appendChild(count);
+          btn.onclick=()=>navigate(origin,id);
+          rows.appendChild(btn);
+        }
+        if(query){
+          const results=matches(query,library);
+          if(!results.length)rows.textContent='No recipes found';
+          for(const r of results)row(r.name,groupOf(r),groupOf(r),r.id,!r.private_owner);
+        }else for(const o of origins)row(o,library.filter(r=>groupOf(r)===o).length,o,null,o==='Mimi’s');
+      }
+      function navigate(origin,id){
+        if(!isAdmin())return;
+        if(isEditing&&!confirm('Discard unsaved changes?'))return;
+        activeOrigin=origin;
+        selected.clear();searchInput.value='';
+        scopeRecipes();resetToEmpty();renderHome();
+        if(origin && (id || (recipes.length && !isMobileLayout()))) loadRecipe(id||recipes[0].id);
+        if(origin)home.scrollTop=0;
+      }
+      backOrigins.onclick=()=>navigate(null);
+      globalSearch.oninput=renderHome;
+      byId('homeLogout').onclick=()=>logoutBtn.click();
+      function editOrigin(){
+        const r=recipes.find(item=>item.id===currentRecipeId);
+        byId('originGroup').hidden=!isAdmin()||!!(r&&!r.private_owner);
+        picker.replaceChildren();
+        if(byId('originGroup').hidden)return;
+        for(const o of origins)picker.add(new Option(o,o));
+        picker.value=r?groupOf(r):activeOrigin;
+      }
+      function matches(query,source=recipes) {
         const keys = terms(query);
         const score = r => {
           const title = normalized(r.name);
@@ -1795,7 +1877,7 @@
           if (keys.every(k=>title.includes(k))) return 3;
           return keys.every(k=>(title+' '+ingredients).includes(k)) ? 2 : 1;
         };
-        return recipes.map(r=>[r,score(r)]).filter(x=>x[1]).sort((a,b)=>b[1]-a[1]).map(x=>x[0]);
+        return source.map(r=>[r,score(r)]).filter(x=>x[1]).sort((a,b)=>b[1]-a[1]).map(x=>x[0]);
       }
       function scaled(r) {
         const f = factor(r);
@@ -2038,6 +2120,7 @@
         pdfBtn.style.display = 'none';
         deleteBtn.style.display = currentRecipeId ? 'inline-flex' : 'none';
         formTitle.textContent = currentRecipeId ? 'Editing Recipe' : 'New Recipe';
+        editOrigin();
         const limited=currentRecipeId?recipes.find(r=>r.id===currentRecipeId)?.private_owner:isAdmin();
         formTitle.textContent+=limited?' · 🔒 Only me':' · Shared';
       }
@@ -2443,6 +2526,7 @@
         const loaded = await fetchRecipes();
         if (!loaded) return;
 
+        if(isAdmin()&&!activeOrigin)return;
         renderList(searchInput.value);
 
         if (isEditing) return;
@@ -2479,7 +2563,11 @@
           return;
         }
 
-        if(recipes.some(r=>r.id!==idInput.value && normalized(r.name)===normalized(name))){
+        const existing=library.find(r=>r.id===idInput.value);
+        const target=isAdmin()&&!byId('originGroup').hidden ? picker.value : null;
+        const destination=target||'Mimi’s';
+        if((!existing||normalized(existing.name)!==normalized(name)||groupOf(existing)!==destination)
+            && library.some(r=>r.id!==idInput.value && groupOf(r)===destination && normalized(r.name)===normalized(name))){
           showToast("Recipe name already in use. Add a variant or edit the existing recipe.", "error");
           return;
         }
@@ -2489,6 +2577,7 @@
         try {
           const recipeData = {
             name,
+            ...(target?{origin:target}:{}),
             ingredients: ingredientData,
             method
           };
@@ -2520,6 +2609,7 @@
             showToast("Recipe updated.", "success");
           }
 
+          if(target)activeOrigin=target;
           currentRecipeId = savedRecipe.id;
           isEditing = false;
           await refreshFromDatabase({ preserveView: true });
@@ -2640,6 +2730,7 @@
       if(currentUser) currentUser=(await db.auth.getUser()).data.user||null;
       window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
       updateAuthUI();
+      renderHome();
 
       db.auth.onAuthStateChange((event, session) => {
         const next=session?.user||null;
@@ -2647,6 +2738,7 @@
           epoch++;
           currentUser=next;
           recipes=[]; ingredients=[];
+          library=[];activeOrigin=null;globalSearch.value='';picker.replaceChildren();byId('originGroup').hidden=true;renderHome();
           factors.clear(); selected.clear(); dialog.close();
           byId('choices').replaceChildren();
           byId('findPDF').value=searchInput.value='';
@@ -2658,6 +2750,7 @@
           setTimeout(()=>refreshFromDatabase({preserveView:false}),0);
         }else if(event==='TOKEN_REFRESHED'||event==='USER_UPDATED') currentUser=next;
         updateAuthUI();
+        scopeRecipes();renderHome();
 
         if (event === "SIGNED_IN") {
           closeAuthModal();
